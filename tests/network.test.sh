@@ -25,8 +25,11 @@ cleanup() {
 }
 cleanup
 trap cleanup EXIT
-docker build -q --platform linux/amd64 -t redbook-test-smb "$ROOT/tests/smb" >/dev/null
-docker build -q --platform linux/amd64 -t redbook-test-netrouter "$ROOT/tests/openwrt-net" >/dev/null
+# Quiet unless a build fails; then its whole output, to see why.
+build() { docker build --progress=plain --platform linux/amd64 -t "$1" "$2" > "$ROOT/.test-out/build.log" 2>&1 || { cat "$ROOT/.test-out/build.log"; exit 1; }; }
+mkdir -p "$ROOT/.test-out"
+build redbook-test-smb "$ROOT/tests/smb"
+build redbook-test-netrouter "$ROOT/tests/openwrt-net"
 docker network create "$NET" >/dev/null
 docker run -d --platform linux/amd64 --name "$SMB" --network "$NET" --network-alias nas -e SMB_PASS="$PW" redbook-test-smb >/dev/null
 docker run -d --platform linux/amd64 --privileged --name "$NAME" --hostname rbnet --network "$NET" -v "$VOL:/mnt/usb" \
