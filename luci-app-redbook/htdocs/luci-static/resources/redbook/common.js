@@ -43,6 +43,14 @@ var SOURCES = [
 	  desc: _('Errors from the web server behind the admin panel and LuCI, such as failed logins and broken requests.') },
 	{ id: 'mesh', label: _('Mesh logs'), on: false, level: 'warn', days: 30,
 	  desc: _('The mesh controller and agent. GL firmware repeats a few errors several times a second: each message is kept once per 10 minutes, with a count of its repeats. Even so, expect a few MB a day.') },
+	{ id: 'smbserver', label: _('SMB server (Samba)'), on: false, level: 'info', days: 90,
+	  desc: _('File sharing on this router: who logged in or failed to, from which address, and Samba\'s errors. While this is on, Red Book sets Samba\'s log level and sends its log to the system log; Samba restarts once if it is running, which drops open connections. "Warning" keeps only failed logins, "Info" successful ones too.') },
+	{ id: 'smbclient', label: _('SMB client'), on: true, level: 'info', days: 90,
+	  desc: _('The router\'s own SMB (CIFS) mounts, such as a network folder: kernel messages about mounting, logins and lost servers. While this is off, they stay in the kernel log.') },
+	{ id: 'nfsserver', label: _('NFS server'), on: true, level: 'info', days: 90,
+	  desc: _('NFS shares served by this router: refused mounts and errors from rpc.mountd, rpc.statd and the kernel\'s NFS server. While this is off, they stay in the system and kernel logs.') },
+	{ id: 'nfsclient', label: _('NFS client'), on: true, level: 'info', days: 90,
+	  desc: _('The router\'s own NFS mounts: kernel messages such as a server not responding and coming back. While this is off, they stay in the kernel log.') },
 	{ id: 'dns', label: _('DNS queries'), on: false, days: 30, privacy: true,
 	  desc: _('Every name each device looks up. While this is on, Red Book turns on query logging in dnsmasq; the router\'s own log in memory then holds fewer hours.') },
 	{ id: 'firewall', label: _('Firewall blocks'), on: false, days: 30, privacy: true,
@@ -175,7 +183,11 @@ var REASONS = {
 var MISSING = {
 	conntrack: _('this router has no conntrack program (install the conntrack package)'),
 	mesh: _('this router has no mesh logs'),
-	web_log: _('the web server has written no error log yet')
+	web_log: _('the web server has written no error log yet'),
+	samba: _('this router has no Samba server (install samba4-server)'),
+	cifs: _('this router has no SMB client (install kmod-fs-cifs)'),
+	nfs_client: _('this router\'s kernel has no NFS client'),
+	nfsd: _('this router has no NFS server')
 };
 function missingText(m) { return MISSING[m] || m; }
 

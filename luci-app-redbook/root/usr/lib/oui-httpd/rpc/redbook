@@ -73,8 +73,8 @@ end
 
 -- Log sources, in the order the pages show them. Keep in step with
 -- SOURCES in the backend and common.js (tests/settings.test.js checks).
-local SOURCES = { "system", "kernel", "crash", "boots", "health", "web", "mesh", "dns", "firewall", "conn" }
-local LEVELED = { system = true, kernel = true, web = true, mesh = true }
+local SOURCES = { "system", "kernel", "crash", "boots", "health", "web", "mesh", "smbserver", "smbclient", "nfsserver", "nfsclient", "dns", "firewall", "conn" }
+local LEVELED = { system = true, kernel = true, web = true, mesh = true, smbserver = true, smbclient = true, nfsserver = true, nfsclient = true }
 
 --[[
     @method-name: get_status
