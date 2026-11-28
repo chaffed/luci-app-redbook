@@ -54,6 +54,7 @@ return view.extend({
 		var settings = [];
 		if (r.dns_logging) settings.push(_('dnsmasq logs every DNS query') + (changed.indexOf('dns') >= 0 ? _(' (turned on by Red Book)') : ''));
 		if (r.firewall_logging) settings.push(_('the firewall logs blocked packets') + (changed.indexOf('fw_') >= 0 ? _(' (turned on by Red Book)') : ''));
+		if (r.samba_logging) settings.push(_('Samba sends its log, with logins, to the system log') + (changed.indexOf('smb') >= 0 ? _(' (set by Red Book)') : ''));
 		if (r.syslog_server) settings.push(_('the system log is sent to %s').format(r.syslog_server) + (changed.indexOf('syslog') >= 0 ? _(' (set by Red Book)') : ''));
 		if (settings.length)
 			out.push(line('info', [ _('On the router: %s.').format(settings.join('; ')) ]));

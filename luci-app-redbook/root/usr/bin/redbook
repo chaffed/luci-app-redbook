@@ -52,8 +52,8 @@
 # (dates, source ids), which have no spaces.
 
 CONFIG=redbook
-VERSION=0.1.2   # the package's PKG_VERSION
-SOURCES='system kernel crash boots health web mesh dns firewall conn'
+VERSION=0.2.0   # the package's PKG_VERSION
+SOURCES='system kernel crash boots health web mesh smbserver smbclient nfsserver nfsclient dns firewall conn'
 
 log() { logger -t redbook "$*" 2>/dev/null; [ -t 2 ] && echo "redbook: $*" >&2; return 0; }
 
@@ -99,10 +99,10 @@ level_num() {
 }
 # Defaults; /etc/config/redbook and the pages' schema (common.js) hold the
 # same ones (tests/settings.test.js checks).
-default_on() { case $1 in system|kernel|crash|boots|health|web) echo 1 ;; *) echo 0 ;; esac; }
+default_on() { case $1 in system|kernel|crash|boots|health|web|smbclient|nfsserver|nfsclient) echo 1 ;; *) echo 0 ;; esac; }
 default_days() { case $1 in crash|boots) echo 365 ;; mesh|dns|firewall|conn) echo 30 ;; *) echo 90 ;; esac; }
 default_level() { case $1 in web|mesh) echo warn ;; *) echo info ;; esac; }
-has_level() { case $1 in system|kernel|web|mesh) return 0 ;; esac; return 1; }
+has_level() { case $1 in system|kernel|web|mesh|smbserver|smbclient|nfsserver|nfsclient) return 0 ;; esac; return 1; }
 src_on() { eval "[ \"\$ON_$1\" = 1 ]"; }
 src_days() { eval "echo \"\$DAYS_$1\""; }
 src_level() { eval "echo \"\$LEVEL_$1\""; }
@@ -149,6 +149,8 @@ load_config() {
 	MIN_FREE_KB=$(int_or "${REDBOOK_MIN_FREE_KB:-}" 51200)
 	MESH_DIR=${REDBOOK_MESH_DIR:-/tmp/beerocks/logs}
 	WEB_LOG=${REDBOOK_WEB_LOG:-/tmp/log/nginx/error.log}
+	SMB_TEMPLATE=${REDBOOK_SMB_TEMPLATE:-/etc/samba/smb.conf.template}
+	MOD_DIR=${REDBOOK_MOD_DIR:-/lib/modules/$(uname -r)}
 	HOST=$(tr -cd 'A-Za-z0-9._-' < /proc/sys/kernel/hostname 2>/dev/null); HOST=${HOST:-router}
 	# The folder for this router: its name plus the end of its LAN MAC, as
 	# routers often share a name (a GL main router and its mesh node are
@@ -541,6 +543,9 @@ BEGIN {
 	# Many lines share a millisecond (a quarter of them on a GL-BE9300), so
 	# the stamp alone cannot tell a line already kept from a new one: after
 	# a restart, skip exactly as many copies of each as were kept.
+	# extra: "source=level ..." for each SMB and NFS source that is on.
+	nx = split(extra, xa, " ")
+	for (i = 1; i <= nx; i++) { split(xa[i], kv, "="); xl[kv[1]] = kv[2] + 0 }
 	last = 0; n = 0
 	if ((getline l < statef) > 0) { last = l + 0; while ((getline l < statef) > 0) { have[l]++; cur[++n] = l } }
 	close(statef)
@@ -559,11 +564,30 @@ $6 ~ /^\[[0-9]+(\.[0-9]+)?\]$/ {
 	split($7, fl, ".")
 	p = (fl[2] in lv) ? lv[fl[2]] : 6
 	src = ""
+	tag = $8; sub(/(\[[0-9]+\])?:$/, "", tag)
 	if (fl[1] == "kern") {
 		# Packet log lines (IN= OUT=) have a log of their own while that is
 		# on; otherwise they stay in the kernel log (GL logs SYN floods so).
+		# So do the SMB and NFS clients and the NFS server, by the prefix
+		# their kernel messages carry.
+		msg = substr(line, index(line, " kernel: ") + 9); sub(/^\[ *[0-9.]+\] /, "", msg)
+		k = ""
+		if (msg ~ /^(nfsd|NFSD|nfsd4|svc)[:_ \[]/) k = "nfsserver"
+		else if (msg ~ /^(NFS|nfs|NFS4|NFSv[0-9.]+|nfs4|RPC|lockd|NLM)[:_ \[]/) k = "nfsclient"
+		else if (msg ~ /^(CIFS|cifs|smb3|SMB3)[:_ \[]/) k = "smbclient"
 		if (fw && line ~ /IN=[^ ]* OUT=/) src = "firewall"
+		else if (k != "" && (k in xl)) { if (p <= xl[k]) src = k }
 		else if (p <= klevel) src = "kernel"
+	} else if (tag ~ /^(smbd|nmbd|winbindd|samba|samba-dcerpcd|samba4-server|smbpasswd|rpcd_[a-z]+)$/ && ("smbserver" in xl)) {
+		# Samba sends to syslog only while Red Book has set its log level
+		# (do_apply), and that level does the choosing: logins are notice.
+		src = "smbserver"
+	} else if (tag ~ /^(rpc\.mountd|rpc\.nfsd|rpc\.statd|sm-notify|rpc\.idmapd|nfsdcld|nfsdcltrack|exportfs|nfsd)$/ && ("nfsserver" in xl)) {
+		if (p <= xl["nfsserver"]) src = "nfsserver"
+	} else if (tag ~ /^(mount\.nfs4?|rpc\.gssd|nfsidmap)$/ && ("nfsclient" in xl)) {
+		if (p <= xl["nfsclient"]) src = "nfsclient"
+	} else if (tag ~ /^mount\.(cifs|smb3)$/ && ("smbclient" in xl)) {
+		if (p <= xl["smbclient"]) src = "smbclient"
 	} else if ($8 ~ /^dnsmasq(\[[0-9]+\])?:$/ && line ~ /dnsmasq(\[[0-9]+\])?: ([0-9]+ [^ ]+ )?(query|forwarded|reply|cached|config|validation|answer|dnssec|ipset|nftset|exceeded|NODATA)/) {
 		if (dns && line ~ /dnsmasq(\[[0-9]+\])?: ([0-9]+ [^ ]+ )?query\[/) src = "dns"
 	} else if (p <= slevel) src = "system"
@@ -934,6 +958,45 @@ fw_zones() {
 		done
 }
 
+# Samba writes its own log files, at a level that records no logins. For
+# the SMB server log Red Book puts a marked block at the top of [global] in
+# the template Samba's init script builds smb.conf from (GL's too), and
+# takes exactly that block out again. Samba then sends one syslog line per
+# message (no header lines), and the level picks what it logs: failed
+# logins are auth_audit level 2, successful ones level 3.
+SMB_BEGIN='# redbook: begin (Samba log for Red Book, removed when that log is off)'
+SMB_END='# redbook: end'
+smb_loglevel() {
+	case $1 in
+		emerg|alert|crit|err) echo 0 ;;
+		warn) echo '0 auth_audit:2' ;;
+		notice) echo '1 auth_audit:2' ;;
+		debug) echo '3 auth_audit:3' ;;
+		*) echo '1 auth_audit:3' ;;
+	esac
+}
+smb_block_level() { # the level in Red Book's block, if the template has one
+	sed -n "/^$SMB_BEGIN\$/,/^$SMB_END\$/s/^[[:space:]]*log level = //p" "$SMB_TEMPLATE" 2>/dev/null | head -n 1
+}
+smb_has_block() { grep -qxF "$SMB_BEGIN" "$SMB_TEMPLATE" 2>/dev/null; }
+smb_rewrite() { # $1=level, or empty to only take the block out
+	local t="$SMB_TEMPLATE"
+	awk -v b="$SMB_BEGIN" -v e="$SMB_END" -v lvl="$1" '
+		$0 == b { skip = 1; next }
+		skip { if ($0 == e) skip = 0; next }
+		{ print }
+		lvl != "" && !done && $0 ~ /^[ \t]*\[global\][ \t]*$/ {
+			print b; print "\tlog level = " lvl; print "\tlogging = syslog@10"; print "\tdebug timestamp = no"; print e
+			done = 1
+		}' "$t" > "$t.redbook" &&
+		cat "$t.redbook" > "$t"   # in place: keeps the file's owner and mode
+	rm -f "$t.redbook"
+}
+smb_global() { grep -q '^[[:space:]]*\[global\][[:space:]]*$' "$SMB_TEMPLATE" 2>/dev/null; }
+# Samba builds smb.conf again only when its service starts (it is stopped
+# while its switch in GL's panel is off: leave it so).
+samba_reload() { [ -x /etc/init.d/samba4 ] && /etc/init.d/samba4 running >/dev/null 2>&1 && reload_bg samba4; return 0; }
+
 do_apply() { # $1=revert: undo everything
 	local want sec name prev cur changed
 	want=0; [ "$1" != revert ] && [ "$ENABLED" = 1 ] && src_on dns && want=1
@@ -968,6 +1031,18 @@ do_apply() { # $1=revert: undo everything
 	if [ $changed = 1 ]; then
 		uci commit firewall && reload_bg firewall
 		if [ $want = 1 ]; then log "turned on logging of blocked packets in the firewall"; else log "put firewall logging back as it was"; fi
+	fi
+
+	want=0; [ "$1" != revert ] && [ "$ENABLED" = 1 ] && src_on smbserver && smb_global && want=1
+	if [ $want = 1 ]; then
+		cur=$(smb_loglevel "$LEVEL_smbserver")
+		if [ "$(smb_block_level)" != "$cur" ]; then
+			smb_rewrite "$cur" && applied_set smb 1 && samba_reload
+			log "set Samba's log level to $cur, sent to the system log"
+		fi
+	elif smb_has_block || [ -n "$(applied_get smb)" ]; then
+		smb_rewrite '' && applied_del smb && samba_reload
+		log "put Samba's logging back as it was"
 	fi
 
 	want=0; [ "$1" != revert ] && [ "$ENABLED" = 1 ] && [ "$SYSLOG_SEND" = 1 ] && [ -n "$SYSLOG_SERVER" ] && want=1
@@ -1005,7 +1080,7 @@ start_collector() { # $1=name $2=awk program, then the reader command
 	fifo=$RUN_DIR/$name.fifo
 	rm -f "$fifo"; mkfifo "$fifo" || return 1
 	awk -v app=redbook -v spool="$SPOOL" -v statef="$RUN_DIR/logread.last" -v bootday="$(boot_day)" \
-		-v slevel="$LR_S" -v klevel="$LR_K" -v dns="$ON_dns" -v fw="$ON_firewall" "$prog" < "$fifo" &
+		-v slevel="$LR_S" -v klevel="$LR_K" -v dns="$ON_dns" -v fw="$ON_firewall" -v extra="$LR_X" "$prog" < "$fifo" &
 	apid=$!
 	"$@" > "$fifo" 2>/dev/null &
 	rpid=$!
@@ -1027,11 +1102,14 @@ stop_collector() { # $1=name
 	done
 	rm -f "$RUN_DIR/$1.pids" "$RUN_DIR/$1.fifo"
 }
-want_logread() { src_on system || src_on kernel || src_on dns || src_on firewall; }
+LR_SOURCES='system kernel dns firewall smbserver smbclient nfsserver nfsclient'
+want_logread() { local s; for s in $LR_SOURCES; do src_on "$s" && return 0; done; return 1; }
 want_conn() { src_on conn && command -v conntrack >/dev/null 2>&1; }
 start_collectors() {
+	local s
 	LR_S=-1; src_on system && LR_S=$(level_num "$LEVEL_system")
 	LR_K=-1; src_on kernel && LR_K=$(level_num "$LEVEL_kernel")
+	LR_X=''; for s in smbserver smbclient nfsserver nfsclient; do src_on "$s" && LR_X="$LR_X $s=$(level_num "$(src_level "$s")")"; done
 	if want_logread && ! collector_alive logread; then
 		stop_collector logread
 		start_collector logread "$LOGREAD_AWK" logread -f -t -l 100000
@@ -1102,12 +1180,20 @@ do_daemon() {
 
 # ----------------------------------------------------------- web interface
 
+# The kernel has a file system now, or its module is installed.
+kernel_has() { # $1=nfs|nfsd|cifs
+	grep -qw "$1" "${FILESYSTEMS:-/proc/filesystems}" 2>/dev/null || [ -e "$MOD_DIR/$1.ko" ]
+}
 # What a source needs that this router lacks (for the Overview), if anything.
 source_missing() {
 	case $1 in
 		conn) command -v conntrack >/dev/null 2>&1 || echo conntrack ;;
 		mesh) [ -d "$MESH_DIR" ] || echo mesh ;;
 		web) [ -f "$WEB_LOG" ] || echo web_log ;;
+		smbserver) [ -f "$SMB_TEMPLATE" ] || echo samba ;;
+		smbclient) kernel_has cifs || echo cifs ;;
+		nfsclient) kernel_has nfs || echo nfs_client ;;
+		nfsserver) kernel_has nfsd || echo nfsd ;;
 	esac
 }
 
@@ -1130,10 +1216,11 @@ do_status() {
 		"$(install_blocked nfs && echo false || echo true)" \
 		"$( [ -f "$RUN_DIR/install.pid" ] && [ -d "/proc/$(cat "$RUN_DIR/install.pid")" ] && echo true || echo false)" \
 		"$(json_str "$(cat "$RUN_DIR/install.result" 2>/dev/null)")"
-	printf '"router":{"dns_logging":%s,"firewall_logging":%s,"syslog_server":%s,"changed_by_redbook":%s},' \
+	printf '"router":{"dns_logging":%s,"firewall_logging":%s,"samba_logging":%s,"syslog_server":%s,"changed_by_redbook":%s},' \
 		"$( [ "$(uci -q get dhcp.@dnsmasq[0].logqueries)" = 1 ] && echo true || echo false)" "$(json_bool "$fw_on")" \
+		"$(smb_has_block && echo true || echo false)" \
 		"$(json_str "${ip:+$ip:$(uci -q get system.@system[0].log_port || echo 514)/$(uci -q get system.@system[0].log_proto || echo udp)}")" \
-		"$(json_str "$(sed -En 's/^(dns|syslog|fw_[A-Za-z0-9_-]*)=.*/\1/p' "$(APPLIED_FILE)" 2>/dev/null | tr '\n' ' ')")"
+		"$(json_str "$(sed -En 's/^(dns|smb|syslog|fw_[A-Za-z0-9_-]*)=.*/\1/p' "$(APPLIED_FILE)" 2>/dev/null | tr '\n' ' ')")"
 	printf '"sources":['
 	for s in $SOURCES; do
 		printf '%s{"id":"%s","on":%s,"days":%s,"level":%s,"missing":%s}' "$sep" "$s" "$(src_on "$s" && echo true || echo false)" "$(src_days "$s")" \

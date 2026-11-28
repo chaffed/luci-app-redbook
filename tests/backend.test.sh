@@ -100,6 +100,27 @@ LINES
 	echo 1795795500.001 > $T/last
 	run 6 0
 	cat $SPOOL/system/*.cur > $T/oldstate
+	# SMB and NFS lines, as GL's Samba 4.18 and a 5.4 kernel write them.
+	rm -rf $SPOOL $T/last; spool_dirs
+	cat > $T/in <<'LINES'
+Sat Nov 28 11:34:40 2026 [1795894480.000] daemon.notice smbd[31373]: Auth: [SMB2,(null)] user [WORKGROUP]\[rbtest] at [Sat, 28 Nov 2026 11:34:40.915207 PST] with [NTLMv2] status [NT_STATUS_WRONG_PASSWORD] workstation [X] remote host [ipv4:192.0.2.40:56494] mapped to [WORKGROUP]\[rbtest]. local host [ipv4:192.0.2.1:445]
+Sat Nov 28 11:34:41 2026 [1795894481.000] daemon.err smbd[29523]: smbd version 4.18.8 started.
+Sat Nov 28 11:34:42 2026 [1795894482.000] daemon.info samba4-server: io_uring module found, enabling VFS io_uring.
+Sat Nov 28 11:34:43 2026 [1795894483.000] kern.err kernel: [41735.100000] CIFS VFS: cifs_mount failed w/return code = -13
+Sat Nov 28 11:34:44 2026 [1795894484.000] kern.debug kernel: [41736.100000] CIFS: fs/cifs/connect.c: a debug line
+Sat Nov 28 11:34:45 2026 [1795894485.000] kern.warn kernel: [41737.100000] nfs: server 192.0.2.40 not responding, timed out
+Sat Nov 28 11:34:46 2026 [1795894486.000] kern.info kernel: [41738.100000] NFSD: Using nfsdcld client tracking operations.
+Sat Nov 28 11:34:47 2026 [1795894487.000] daemon.warn rpc.mountd[812]: refused mount request from 192.0.2.41 for /srv (/srv): unmatched host
+Sat Nov 28 11:34:48 2026 [1795894488.000] kern.info kernel: [41739.100000] nfs4_reclaim_open_state: unhandled error -5
+Sat Nov 28 11:34:49 2026 [1795894489.000] daemon.info rpcd[1]: OpenWrt's rpcd, not Samba
+Sat Nov 28 11:34:50 2026 [1795894490.000] kern.info kernel: [41740.100000] nfsv4: no NFS at the start of this one
+LINES
+	runx() { awk -v spool="$SPOOL" -v statef=$T/last -v bootday=2026-11-01 -v slevel=6 -v klevel=6 -v dns=0 -v fw=1 -v extra="$1" "$LOGREAD_AWK" < $T/in; }
+	runx ' smbserver=4 smbclient=6 nfsserver=6 nfsclient=6'
+	for x in system kernel smbserver smbclient nfsserver nfsclient; do cat $SPOOL/$x/*.cur > $T/x_$x 2>/dev/null; done
+	rm -rf $SPOOL $T/last; spool_dirs
+	runx ''
+	for x in system kernel smbserver smbclient nfsserver nfsclient; do cat $SPOOL/$x/*.cur > $T/o_$x 2>/dev/null; done
 	true
 )
 check "[ \$(grep -c 'same-ms a' $T/samems1) = 1 ] && [ \$(grep -c 'same-ms b' $T/samems1) = 2 ]" "lines in the same millisecond are all kept, identical ones too"
@@ -116,6 +137,12 @@ check "grep -q 'before the router started' $T/nov01 && grep -q 'single-digit day
 check "[ \$(cat $T/after) = \$(cat $T/before) ] && [ \$(cat $T/before) = 7 ]" "a restarted collector adds no duplicates"
 check "! grep -q 'query\[' $T/system_nodns" "DNS off: query lines are dropped, not put in the system log"
 check "[ ! -s $T/system_off ]" "system log off: nothing is kept"
+check "[ \$(wc -l < $T/x_smbserver) = 3 ] && grep -q NT_STATUS_WRONG_PASSWORD $T/x_smbserver && grep -q io_uring $T/x_smbserver" "SMB server: Samba's lines go to its log, logins at any level (Samba's own level chooses)"
+check "grep -q 'cifs_mount failed' $T/x_smbclient && ! grep -q 'a debug line' $T/x_smbclient && ! grep -q CIFS $T/x_kernel" "SMB client: kernel CIFS lines go to its log, filtered by its level"
+check "grep -q 'not responding' $T/x_nfsclient && grep -q nfs4_reclaim $T/x_nfsclient && ! grep -q NFSD $T/x_nfsclient" "NFS client: kernel NFS lines go to its log, the server's do not"
+check "grep -q 'NFSD: Using' $T/x_nfsserver && grep -q 'refused mount request' $T/x_nfsserver" "NFS server: the kernel's nfsd and rpc.mountd go to its log"
+check "grep -q \"OpenWrt's rpcd\" $T/x_system && grep -q 'nfsv4: no NFS' $T/x_kernel && [ \$(wc -l < $T/x_kernel) = 1 ]" "other lines stay where they were (rpcd, a lower-case nfsv4)"
+check "[ ! -s $T/o_smbserver ] && [ ! -s $T/o_smbclient ] && [ ! -s $T/o_nfsserver ] && [ ! -s $T/o_nfsclient ] && grep -q CIFS $T/o_kernel && grep -q NFSD $T/o_kernel && grep -q smbd $T/o_system && grep -q rpc.mountd $T/o_system" "SMB and NFS logs off: their lines stay in the kernel and system logs"
 check "grep -q 'DROP(src wan)' $T/kernel_nofw" "firewall log off: packet lines stay in the kernel log (GL logs SYN floods that way)"
 
 # SMB support: before Linux 5.15 cifs needs the kernel's MD4 module.
@@ -245,6 +272,32 @@ check "[ -z \"\$(uci -q get dhcp.@dnsmasq[0].logqueries)\" ]" "DNS off: dnsmasq'
 check "[ \"\$(uci -q get firewall.@zone[1].log)\" = 0 ]" "firewall off: wan's own value is back"
 check "[ -z \"\$(uci -q get system.@system[0].log_ip)\" ] && [ -z \"\$(uci -q get system.@system[0].log_proto)\" ]" "syslog off: logd's settings are back as they were"
 check "[ ! -s /etc/redbook/applied ]" "nothing is left marked as changed"
+
+# Samba's log: a marked block in the template smb.conf is built from.
+mkdir -p /etc/samba
+printf '[global]\n\tnetbios name = |NAME|\n\tworkgroup = |WORKGROUP|\n' > /etc/samba/smb.conf.template
+chmod 640 /etc/samba/smb.conf.template; cp /etc/samba/smb.conf.template $T/smb.orig
+uci set redbook.main.src_smbserver=1; uci set redbook.main.smbserver_level=info; uci commit redbook
+redbook apply
+check "sed -n 2p /etc/samba/smb.conf.template | grep -q '^# redbook: begin' && grep -qx '	log level = 1 auth_audit:3' /etc/samba/smb.conf.template && grep -qx '	logging = syslog@10' /etc/samba/smb.conf.template && grep -qx '	debug timestamp = no' /etc/samba/smb.conf.template" "SMB server on: Samba's level and syslog are set at the top of [global]"
+check "[ \"\$(redbook status | jsonfilter -e @.router.samba_logging)\" = true ] && redbook status | jsonfilter -e @.router.changed_by_redbook | grep -qw smb" "status: Samba's logging shows, as set by Red Book"
+uci set redbook.main.smbserver_level=warn; uci commit redbook
+redbook apply
+check "[ \$(grep -c '^# redbook: begin' /etc/samba/smb.conf.template) = 1 ] && grep -qx '	log level = 0 auth_audit:2' /etc/samba/smb.conf.template" "SMB server at warning: one block, failed logins only"
+cp $T/smb.orig /etc/samba/smb.conf.template   # a Samba upgrade put the template back
+redbook apply
+check "grep -qx '	log level = 0 auth_audit:2' /etc/samba/smb.conf.template" "a template put back without the block gets it again"
+uci set redbook.main.src_smbserver=0; uci commit redbook
+redbook apply
+check "cmp -s /etc/samba/smb.conf.template $T/smb.orig && [ \"\$(ls -l /etc/samba/smb.conf.template | cut -c1-10)\" = -rw-r----- ] && [ ! -s /etc/redbook/applied ]" "SMB server off: the template is back byte for byte, with its mode"
+uci set redbook.main.src_smbserver=1; uci commit redbook; redbook apply; redbook revert
+check "cmp -s /etc/samba/smb.conf.template $T/smb.orig" "revert (package removal) takes the block out"
+uci set redbook.main.src_smbserver=0; uci commit redbook
+check "[ \"\$(redbook status | jsonfilter -e '@.sources[@.id=\"smbserver\"].missing')\" = '' ]" "SMB server: available with a template"
+printf 'nodev\tsysfs\nnodev\tcifs\n' > $T/fs
+check "s=\$(FILESYSTEMS=$T/fs REDBOOK_MOD_DIR=/nonexistent redbook status); [ \"\$(echo \"\$s\" | jsonfilter -e '@.sources[@.id=\"smbclient\"].missing')\" = '' ] && [ \"\$(echo \"\$s\" | jsonfilter -e '@.sources[@.id=\"nfsclient\"].missing')\" = nfs_client ] && [ \"\$(echo \"\$s\" | jsonfilter -e '@.sources[@.id=\"nfsserver\"].missing')\" = nfsd ]" "SMB/NFS: a source the kernel cannot serve says what is missing"
+rm -f /etc/samba/smb.conf.template
+check "[ \"\$(redbook status | jsonfilter -e '@.sources[@.id=\"smbserver\"].missing')\" = samba ]" "SMB server: no Samba, says so"
 
 # ----------------------------------------------------------- hostile input
 uci set redbook.main.usb_path='/mnt/usb;touch /tmp/pwned1'

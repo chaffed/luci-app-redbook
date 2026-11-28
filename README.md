@@ -28,6 +28,10 @@ log has levels) and its own number of days.
 | System health | yes, 90 days | every 5 minutes: load, free memory, temperature, connections, uptime |
 | Web server errors | yes, warnings and up, 90 days | errors from the web server behind the admin panel and LuCI |
 | Mesh logs | no | the mesh controller and agent (very large below "warning") |
+| SMB server (Samba) | no | file sharing on this router: logins that failed or worked, with user and address, and Samba's errors |
+| SMB client | yes, info and up, 90 days | the router's own SMB mounts: the kernel's CIFS messages |
+| NFS server | yes, info and up, 90 days | NFS shares served by this router: refused mounts, rpc.mountd and rpc.statd, the kernel's nfsd |
+| NFS client | yes, info and up, 90 days | the router's own NFS mounts: a server not responding, and back |
 | DNS queries | no | every name each device looks up |
 | Firewall blocks | no | packets dropped or rejected in every zone but LAN |
 | Connections | no | every new connection: device, destination, port |
@@ -72,6 +76,7 @@ it is turned off or the app is removed:
 |---|---|
 | DNS queries | dnsmasq's query logging |
 | Firewall blocks | logging in every firewall zone but LAN |
+| SMB server (Samba) | a marked block at the top of `[global]` in `/etc/samba/smb.conf.template`: Samba's log level (Warning: failed logins; Info: successful ones too) and its log sent to the system log. Samba restarts once if it is running. |
 | Syslog server | the system log's remote server, port and protocol |
 
 ## Sending the log to a syslog server
